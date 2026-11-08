@@ -311,7 +311,7 @@ impl CostProfile {
             return Err(NavPathError::InvalidCostModifiers);
         }
         let mut modifiers = Vec::with_capacity(values.len() / 2);
-        for pair in values.chunks_exact(2) {
+        for pair in values.as_chunks::<2>().0 {
             let flag_value = pair[0].get_number()?;
             let multiplier = pair[1].get_number()?;
             if !flag_value.is_finite()

@@ -378,7 +378,7 @@ fn navmap_bulk_update_ffi(flat_list: ByondValue) -> Result<ByondValue, NavPathEr
         return Err(NavPathError::InvalidBulkUpdateLength);
     }
     // DM sends x, y, z, nav_pass, and cost flags for every turf.
-    for entry in values.chunks_exact(5) {
+    for entry in values.as_chunks::<5>().0 {
         cache_nav_data(
             coords_from_values(&entry[0], &entry[1], &entry[2])?,
             entry[3].get_number()? as i32,
@@ -405,7 +405,7 @@ fn navmap_topology_update_ffi(
             generation,
             ..Topology::default()
         };
-        for entry in values.chunks_exact(3) {
+        for entry in values.as_chunks::<3>().0 {
             let group = topology_i32(&entry[0])?;
             let layer = topology_i16(&entry[1])?;
             let z = topology_i16(&entry[2])?;
@@ -464,7 +464,7 @@ fn navmap_links_update_ffi(
         let generation = nonnegative_integer(&generation)?;
         let mut nav_links = HashMap::default();
         let mut nav_links_by_source: HashMap<TurfCoords, Vec<NavLink>> = HashMap::default();
-        for entry in values.chunks_exact(8) {
+        for entry in values.as_chunks::<8>().0 {
             let id = nonnegative_integer(&entry[0])?;
             if id == 0 {
                 return Err(NavPathError::InvalidNavLinks);

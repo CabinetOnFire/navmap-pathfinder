@@ -8,6 +8,24 @@ on:
   workflow_dispatch:
 
 jobs:
+  clippy:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: dtolnay/rust-toolchain@1.99
+        with:
+          targets: i686-pc-windows-msvc,x86_64-pc-windows-msvc
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy (32-bit)
+        run: cargo clippy --target i686-pc-windows-msvc --locked --all-features -- -D warnings
+
+      - name: Clippy (64-bit)
+        run: cargo clippy --target x86_64-pc-windows-msvc --locked --features allow_non_32bit -- -D warnings
+
   build-windows:
     runs-on: windows-latest
     env:
@@ -24,12 +42,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.89
         with:
           targets: i686-pc-windows-msvc
-          components: clippy, rustfmt
+          components: rustfmt
 
       - uses: Swatinem/rust-cache@v2
-
-      - name: Clippy
-        run: cargo clippy --target i686-pc-windows-msvc --locked --all-features -- -D warnings
 
       - name: Rustfmt
         run: cargo fmt -- --check
@@ -56,12 +71,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.89
         with:
           targets: x86_64-pc-windows-msvc
-          components: clippy, rustfmt
+          components: rustfmt
 
       - uses: Swatinem/rust-cache@v2
-
-      - name: Clippy
-        run: cargo clippy --target x86_64-pc-windows-msvc --locked --features allow_non_32bit -- -D warnings
 
       - name: Rustfmt
         run: cargo fmt -- --check
