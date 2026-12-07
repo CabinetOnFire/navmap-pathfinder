@@ -161,11 +161,8 @@ impl LayeredGrid {
                     continue;
                 };
                 tracy_span!("navmap.link_can_plan");
-                let allowed: ByondValue = call_global(
-                    "navmap_pathfinder_link_can_plan",
-                    [ByondValue::new_num(nav_link.id as f32), pass_info.clone()],
-                )?;
-                if truthy(&allowed) {
+                let link_id = ByondValue::new_num(nav_link.id as f32);
+                if call_global::<bool>("navmap_pathfinder_link_can_plan", [&link_id, pass_info])? {
                     out.push((
                         to,
                         self.costs.step_cost(nav_link.cost, destination.cost_flags),
@@ -240,17 +237,17 @@ impl MultiSearchJob {
     pub(super) fn final_stale_status(
         &mut self,
         pass_info: &ByondValue,
-    ) -> Result<Option<&'static str>, NavPathError> {
+    ) -> Result<Option<&'static CStr>, NavPathError> {
         if topology_generation() != self.grid.topology.generation
             || (self.grid.allow_nav_links && nav_link_generation() != self.grid.topology.generation)
         {
-            return Ok(Some("stale_topology"));
+            return Ok(Some(c"stale_topology"));
         }
         if pass_flags_from_byond(pass_info)? != self.grid.pass_flags {
-            return Ok(Some("stale_pass_flags"));
+            return Ok(Some(c"stale_pass_flags"));
         }
         if self.cost_changes_stale() {
-            return Ok(Some("stale_costs"));
+            return Ok(Some(c"stale_costs"));
         }
         Ok(None)
     }
@@ -351,7 +348,7 @@ impl MultiSearchJob {
         else {
             return empty_list_pair();
         };
-        let mut path_values = Vec::new();
+        let mut path_values = Vec::with_capacity(nodes.len());
         for node in &nodes {
             let Some(z) = self.grid.z_for(*node) else {
                 return empty_list_pair();
@@ -366,7 +363,8 @@ impl MultiSearchJob {
             let _ = path_values.remove(0);
             actions.remove(0);
         }
-        let path = path_values.to_byond()?;
+        let path = ByondValue::new_list()?;
+        path.write_list(path_values)?;
         Ok((path, actions_to_byond(actions)?))
     }
 }

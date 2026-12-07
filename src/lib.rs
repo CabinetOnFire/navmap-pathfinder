@@ -13,6 +13,6 @@ use meowtonin::byond_fn;
 
 #[byond_fn]
 #[allow(dead_code)]
-fn get_version() -> String {
-    env!("CARGO_PKG_VERSION").to_owned()
+fn get_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
 }

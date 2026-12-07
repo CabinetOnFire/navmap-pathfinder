@@ -2,9 +2,10 @@
 //! Searches yield in short resumable slices to avoid monopolizing the server tick.
 
 use meowtonin::misc::locate_xyz;
-use meowtonin::{ByondError, ByondValue, ByondXYZ, ToByond, call_global};
+use meowtonin::{ByondError, ByondValue, ByondXYZ, call_global};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::collections::{BinaryHeap, VecDeque};
+use std::ffi::CStr;
 use std::sync::{
     Arc, LazyLock, Mutex,
     atomic::{AtomicU64, Ordering as AtomicOrdering},
@@ -261,26 +262,20 @@ enum DiagonalHandling {
 }
 
 impl DiagonalHandling {
-    /// Converts a DM numeric mode into the native enum.
-    fn from_byond(value: &ByondValue) -> Self {
-        match value.get_number().unwrap_or(DIAGONAL_DO_NOTHING as f32) as i32 {
-            DIAGONAL_REMOVE_ALL => Self::RemoveAll,
-            DIAGONAL_REMOVE_CLUNKY => Self::RemoveClunky,
-            _ => Self::DoNothing,
-        }
-    }
-
-    fn validate(value: &ByondValue) -> Result<(), NavPathError> {
+    /// Validates and converts a DM numeric mode into the native enum.
+    fn try_from_byond(value: &ByondValue) -> Result<Self, NavPathError> {
         let mode = value
             .get_number()
             .map_err(|_| NavPathError::InvalidSearchArgument)?;
-        if !mode.is_finite()
-            || mode.fract() != 0.0
-            || !(DIAGONAL_DO_NOTHING..=DIAGONAL_REMOVE_CLUNKY).contains(&(mode as i32))
-        {
+        if !mode.is_finite() || mode.fract() != 0.0 {
             return Err(NavPathError::InvalidSearchArgument);
         }
-        Ok(())
+        match mode as i32 {
+            DIAGONAL_DO_NOTHING => Ok(Self::DoNothing),
+            DIAGONAL_REMOVE_ALL => Ok(Self::RemoveAll),
+            DIAGONAL_REMOVE_CLUNKY => Ok(Self::RemoveClunky),
+            _ => Err(NavPathError::InvalidSearchArgument),
+        }
     }
 }
 
@@ -579,7 +574,7 @@ struct MultiSearchJob {
 
 /// Returns empty path and action lists for a multi-z result.
 fn empty_list_pair() -> Result<(ByondValue, ByondValue), NavPathError> {
-    Ok((empty_list()?, ByondValue::new_list()?))
+    Ok((ByondValue::new_list()?, ByondValue::new_list()?))
 }
 
 /// Reads the current native topology generation.
@@ -610,14 +605,13 @@ fn evaluate_conditional_edge(
     if blockers_list.is_null() {
         return Ok(true);
     }
-    let entries_list =
-        match blockers_list.read_list_index::<_, ByondValue>(&ByondValue::new_num(dir as f32)) {
-            Ok(value) if value.is_list() => value,
-            _ => return Ok(true),
-        };
-    let entries = entries_list.read_list()?;
     let eval_dir = ByondValue::new_num(dir as f32);
-    for entry in entries.iter() {
+    let entries_list = match blockers_list.read_list_index::<ByondValue>(&eval_dir) {
+        Ok(value) if value.is_list() => value,
+        _ => return Ok(true),
+    };
+    let entries = entries_list.read_list()?;
+    for entry in &entries {
         if entry.is_number() {
             if pass_flags & entry.get_number()? as i32 == 0 {
                 return Ok(false);
@@ -625,8 +619,7 @@ fn evaluate_conditional_edge(
             continue;
         }
         // Resolve and evaluate in one DM callback, without a native loc read.
-        let result = turf.call("nav_blocker_can_pass", [entry, &eval_dir, pass_info])?;
-        if !truthy(&result) {
+        if !turf.call::<bool>("nav_blocker_can_pass", [entry, &eval_dir, pass_info])? {
             return Ok(false);
         }
     }
@@ -646,21 +639,21 @@ fn node_for_xyz(topology: &Topology, x: i16, y: i16, z: i16) -> Option<LayeredNo
 
 /// Builds a multi-z search from FFI arguments.
 fn new_multi_search_job(
-    start: ByondValue,
-    end: ByondValue,
+    start: &ByondValue,
+    end: &ByondValue,
     pass_info: &ByondValue,
-    is_flying: ByondValue,
-    max_range: ByondValue,
-    min_target_distance: ByondValue,
-    simulated_only: ByondValue,
-    avoid_turf: ByondValue,
-    diagonal_handling: ByondValue,
-    skip_first: ByondValue,
-    max_path_cost: ByondValue,
-    allow_nav_links: ByondValue,
-    cost_modifiers: ByondValue,
+    is_flying: &ByondValue,
+    max_range: &ByondValue,
+    min_target_distance: &ByondValue,
+    simulated_only: &ByondValue,
+    avoid_turf: Option<&ByondValue>,
+    diagonal_handling: &ByondValue,
+    skip_first: &ByondValue,
+    max_path_cost: &ByondValue,
+    allow_nav_links: &ByondValue,
+    cost_modifiers: &ByondValue,
 ) -> Result<Option<MultiSearchJob>, NavPathError> {
-    DiagonalHandling::validate(&diagonal_handling)?;
+    let diagonal_handling = DiagonalHandling::try_from_byond(diagonal_handling)?;
     let start_xyz = start.xyz().ok_or(NavPathError::NotATurf)?;
     let end_xyz = end.xyz().ok_or(NavPathError::NotATurf)?;
     let topology = TOPOLOGY.lock().unwrap_or_else(|p| p.into_inner()).clone();
@@ -669,19 +662,20 @@ fn new_multi_search_job(
     let (Some(start_node), Some(goal_node)) = (start_node, goal_node) else {
         return Ok(None);
     };
-    let max_range = byond_api::nonnegative_i32(&max_range)?;
-    let min_target_distance = byond_api::nonnegative_i32(&min_target_distance)?;
-    let max_path_cost = byond_api::nonnegative_u32(&max_path_cost)?;
-    let costs = CostProfile::from_byond(&cost_modifiers)?;
+    let max_range = byond_api::nonnegative_i32(max_range)?;
+    let min_target_distance = byond_api::nonnegative_i32(min_target_distance)?;
+    let max_path_cost = byond_api::nonnegative_u32(max_path_cost)?;
+    let costs = CostProfile::from_byond(cost_modifiers)?;
     let cost_generation = nav_cost_generation();
-    let avoid = if avoid_turf.is_null() {
-        None
-    } else {
-        let xyz = avoid_turf.xyz().ok_or(NavPathError::NotATurf)?;
-        node_for_xyz(&topology, xyz.x(), xyz.y(), xyz.z())
+    let avoid = match avoid_turf {
+        None => None,
+        Some(turf) => {
+            let xyz = turf.xyz().ok_or(NavPathError::NotATurf)?;
+            node_for_xyz(&topology, xyz.x(), xyz.y(), xyz.z())
+        }
     };
     let pass_flags = pass_flags_from_byond(pass_info)?;
-    let allow_nav_links = truthy(&allow_nav_links);
+    let allow_nav_links = allow_nav_links.is_true();
     let nav_links_by_source = if allow_nav_links {
         NAV_LINKS_BY_SOURCE
             .lock()
@@ -713,7 +707,7 @@ fn new_multi_search_job(
         .collect();
     let heuristic_builder = (!heuristic_edges.is_empty())
         .then(|| NavLinkDistanceBuilder::new(goal_node, min_target_distance, heuristic_edges));
-    let is_flying = truthy(&is_flying);
+    let is_flying = is_flying.is_true();
     Ok(Some(MultiSearchJob {
         grid: LayeredGrid {
             topology: Arc::clone(&topology),
@@ -723,8 +717,8 @@ fn new_multi_search_job(
             start: start_node,
             max_range,
             max_cost: max_path_cost,
-            diagonal_handling: DiagonalHandling::from_byond(&diagonal_handling),
-            simulated_only: truthy(&simulated_only),
+            diagonal_handling,
+            simulated_only: simulated_only.is_true(),
             avoid,
             nav_links_by_source,
             cache: HashMap::default(),
@@ -740,8 +734,8 @@ fn new_multi_search_job(
         ),
         heuristic_builder,
         min_target_distance,
-        diagonal_handling: DiagonalHandling::from_byond(&diagonal_handling),
-        skip_first: truthy(&skip_first),
+        diagonal_handling,
+        skip_first: skip_first.is_true(),
         search: AStarCore::default(),
         last_touched: Instant::now(),
     }))
@@ -829,11 +823,8 @@ where
 
 /// Reads the mover's conditional blocker flags from a BYOND pass profile.
 fn pass_flags_from_byond(pass_info: &ByondValue) -> Result<i32, NavPathError> {
-    let value = pass_info
-        .read_var::<_, ByondValue>("pass_flags")
-        .map_err(|_| NavPathError::InvalidPassInfo)?;
-    let flags = value
-        .get_number()
+    let flags = pass_info
+        .read_var::<f32>("pass_flags")
         .map_err(|_| NavPathError::InvalidPassInfo)?;
     if !flags.is_finite()
         || flags.fract() != 0.0
@@ -964,15 +955,9 @@ fn cache_nav_data(
 /// Reads packed navmap data from a DM turf.
 fn read_nav_pass(turf: &ByondValue) -> Result<i32, NavPathError> {
     Ok(turf
-        .read_var::<_, ByondValue>("nav_pass")
-        .and_then(|value| value.get_number())
+        .read_var::<f32>("nav_pass")
         .map(|number| number as i32)
         .unwrap_or(0))
-}
-
-/// Converts a DM value to the pathfinder's truth value.
-fn truthy(value: &ByondValue) -> bool {
-    !value.is_null() && (!value.is_number() || value.get_number().is_ok_and(|number| number != 0.0))
 }
 
 /// Checks range and avoidance constraints for a coordinate.
@@ -1026,15 +1011,13 @@ fn relaxed_distance(
 
 /// Encodes per-node traversal actions in the shared native result format.
 fn actions_to_byond(actions: Vec<SearchAction>) -> Result<ByondValue, NavPathError> {
-    Ok(actions
-        .into_iter()
-        .map(|action| match action {
-            SearchAction::None | SearchAction::Diagonal(_, _) => ByondValue::NULL,
-            SearchAction::Vertical(dir) => ByondValue::new_num(dir as f32),
-            SearchAction::NavLink(id) => ByondValue::new_num(-(id as f32)),
-        })
-        .collect::<Vec<_>>()
-        .to_byond()?)
+    let list = ByondValue::new_list()?;
+    list.write_list(actions.into_iter().map(|action| match action {
+        SearchAction::None | SearchAction::Diagonal(_, _) => ByondValue::NULL,
+        SearchAction::Vertical(dir) => ByondValue::new_num(dir as f32),
+        SearchAction::NavLink(id) => ByondValue::new_num(-(id as f32)),
+    }))?;
+    Ok(list)
 }
 
 #[cfg(test)]
@@ -1067,52 +1050,38 @@ where
     Some(expanded)
 }
 
-/// Creates an empty DM list.
-fn empty_list() -> Result<ByondValue, NavPathError> {
-    Ok(Vec::<ByondValue>::new().to_byond()?)
-}
-
 /// Builds a standard native pathfinder response.
 fn status_response(
-    status: &str,
+    status: &CStr,
     job_id: Option<u64>,
     path: Option<ByondValue>,
     error: Option<&str>,
 ) -> Result<ByondValue, NavPathError> {
-    let mut result = ByondValue::new_list()?;
-    result.write_list_index(
-        ByondValue::new_string("status"),
-        ByondValue::new_string(status),
-    )?;
+    let result = ByondValue::new_list()?;
+    result.write_list_index(c"status", status)?;
     if let Some(job_id) = job_id {
-        result.write_list_index(
-            ByondValue::new_string("job_id"),
-            ByondValue::new_string(job_id.to_string()),
-        )?;
+        result.write_list_index(c"job_id", job_id.to_string())?;
     }
     if let Some(path) = path {
-        result.write_list_index(ByondValue::new_string("path"), path)?;
+        result.write_list_index(c"path", path)?;
     }
     if let Some(error) = error {
-        result.write_list_index(
-            ByondValue::new_string("error"),
-            ByondValue::new_string(error),
-        )?;
+        result.write_list_index(c"error", error)?;
     }
     Ok(result)
 }
 
 /// Builds a pathfinder response with action data.
 fn status_response_with_actions(
-    status: &str,
+    status: &CStr,
     job_id: Option<u64>,
     path: Option<ByondValue>,
     actions: Option<ByondValue>,
     error: Option<&str>,
 ) -> Result<ByondValue, NavPathError> {
-    let mut result = status_response(status, job_id, path, error)?;
+    let result = status_response(status, job_id, path, error)?;
     if let Some(actions) = actions {
-        result.write_list_index(ByondValue::new_string("actions"), actions)?;
+        result.write_list_index(c"actions", actions)?;
     }
     Ok(result)
 }
@@ -1147,26 +1116,26 @@ fn run_job(
     match job.step(pass_info)? {
         SearchProgress::InProgress => Ok((
             Some(job),
-            status_response("in_progress", Some(job_id), None, None)?,
+            status_response(c"in_progress", Some(job_id), None, None)?,
         )),
         SearchProgress::Stale => Ok((
             None,
-            status_response("stale_topology", Some(job_id), None, None)?,
+            status_response(c"stale_topology", Some(job_id), None, None)?,
         )),
         SearchProgress::StaleCosts => Ok((
             None,
-            status_response("stale_costs", Some(job_id), None, None)?,
+            status_response(c"stale_costs", Some(job_id), None, None)?,
         )),
         SearchProgress::StalePassFlags => Ok((
             None,
-            status_response("stale_pass_flags", Some(job_id), None, None)?,
+            status_response(c"stale_pass_flags", Some(job_id), None, None)?,
         )),
         SearchProgress::NoPath => Ok((
             None,
             status_response_with_actions(
-                "no_path",
+                c"no_path",
                 None,
-                Some(empty_list()?),
+                Some(ByondValue::new_list()?),
                 Some(ByondValue::new_list()?),
                 None,
             )?,
@@ -1178,7 +1147,7 @@ fn run_job(
             }
             Ok((
                 None,
-                status_response_with_actions("complete", None, Some(path), Some(actions), None)?,
+                status_response_with_actions(c"complete", None, Some(path), Some(actions), None)?,
             ))
         }
     }
@@ -1193,26 +1162,26 @@ fn run_multi_job(
     match job.step(pass_info)? {
         SearchProgress::InProgress => Ok((
             Some(job),
-            status_response("in_progress", Some(job_id), None, None)?,
+            status_response(c"in_progress", Some(job_id), None, None)?,
         )),
         SearchProgress::Stale => Ok((
             None,
-            status_response("stale_topology", Some(job_id), None, None)?,
+            status_response(c"stale_topology", Some(job_id), None, None)?,
         )),
         SearchProgress::StaleCosts => Ok((
             None,
-            status_response("stale_costs", Some(job_id), None, None)?,
+            status_response(c"stale_costs", Some(job_id), None, None)?,
         )),
         SearchProgress::StalePassFlags => Ok((
             None,
-            status_response("stale_pass_flags", Some(job_id), None, None)?,
+            status_response(c"stale_pass_flags", Some(job_id), None, None)?,
         )),
         SearchProgress::NoPath => Ok((
             None,
             status_response_with_actions(
-                "no_path",
+                c"no_path",
                 None,
-                Some(empty_list()?),
+                Some(ByondValue::new_list()?),
                 Some(ByondValue::new_list()?),
                 None,
             )?,
@@ -1224,7 +1193,7 @@ fn run_multi_job(
             }
             Ok((
                 None,
-                status_response_with_actions("complete", None, Some(path), Some(actions), None)?,
+                status_response_with_actions(c"complete", None, Some(path), Some(actions), None)?,
             ))
         }
     }
@@ -1233,21 +1202,21 @@ fn run_multi_job(
 #[allow(clippy::too_many_arguments)]
 /// Builds a single-z search from FFI arguments.
 fn new_search_job(
-    start: ByondValue,
-    end: ByondValue,
+    start: &ByondValue,
+    end: &ByondValue,
     pass_info: &ByondValue,
-    is_flying: ByondValue,
-    max_range: ByondValue,
-    min_target_distance: ByondValue,
-    simulated_only: ByondValue,
-    avoid_turf: ByondValue,
-    diagonal_handling: ByondValue,
-    skip_first: ByondValue,
-    max_path_cost: ByondValue,
-    allow_nav_links: ByondValue,
-    cost_modifiers: ByondValue,
+    is_flying: &ByondValue,
+    max_range: &ByondValue,
+    min_target_distance: &ByondValue,
+    simulated_only: &ByondValue,
+    avoid_turf: Option<&ByondValue>,
+    diagonal_handling: &ByondValue,
+    skip_first: &ByondValue,
+    max_path_cost: &ByondValue,
+    allow_nav_links: &ByondValue,
+    cost_modifiers: &ByondValue,
 ) -> Result<Option<SearchJob>, NavPathError> {
-    DiagonalHandling::validate(&diagonal_handling)?;
+    let diagonal_handling = DiagonalHandling::try_from_byond(diagonal_handling)?;
     let start_xyz = start.xyz().ok_or(NavPathError::NotATurf)?;
     let end_xyz = end.xyz().ok_or(NavPathError::NotATurf)?;
     let (sx, sy, sz) = (start_xyz.x(), start_xyz.y(), start_xyz.z());
@@ -1255,17 +1224,18 @@ fn new_search_job(
     if sz != ez {
         return Err(NavPathError::DifferentZLevels);
     }
-    let max_range = byond_api::nonnegative_i32(&max_range)?;
-    let min_target_distance = byond_api::nonnegative_i32(&min_target_distance)?;
-    let max_path_cost = byond_api::nonnegative_u32(&max_path_cost)?;
-    let costs = CostProfile::from_byond(&cost_modifiers)?;
+    let max_range = byond_api::nonnegative_i32(max_range)?;
+    let min_target_distance = byond_api::nonnegative_i32(min_target_distance)?;
+    let max_path_cost = byond_api::nonnegative_u32(max_path_cost)?;
+    let costs = CostProfile::from_byond(cost_modifiers)?;
     let cost_generation = nav_cost_generation();
-    let avoid = if avoid_turf.is_null() {
-        None
-    } else {
-        let xyz = avoid_turf.xyz().ok_or(NavPathError::NotATurf)?;
-        let (x, y, z) = (xyz.x(), xyz.y(), xyz.z());
-        (z == sz).then_some((x, y))
+    let avoid = match avoid_turf {
+        None => None,
+        Some(turf) => {
+            let xyz = turf.xyz().ok_or(NavPathError::NotATurf)?;
+            let (x, y, z) = (xyz.x(), xyz.y(), xyz.z());
+            (z == sz).then_some((x, y))
+        }
     };
     if avoid == Some((sx, sy))
         || (max_range > 0
@@ -1277,7 +1247,8 @@ fn new_search_job(
         return Ok(None);
     }
     let pass_flags = pass_flags_from_byond(pass_info)?;
-    let nav_links_by_source = if truthy(&allow_nav_links) {
+    let allow_nav_links = allow_nav_links.is_true();
+    let nav_links_by_source = if allow_nav_links {
         NAV_LINKS_BY_SOURCE
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -1299,7 +1270,7 @@ fn new_search_job(
         .collect();
     let heuristic_builder = (!heuristic_edges.is_empty())
         .then(|| NavLinkDistanceBuilder::new((ex, ey), min_target_distance, heuristic_edges));
-    let topology_generation = truthy(&allow_nav_links).then(topology_generation);
+    let topology_generation = allow_nav_links.then(topology_generation);
     let heuristic = heuristic_builder.map(|builder| {
         FlatNavLinkHeuristic::from_source_distances((ex, ey), min_target_distance, Vec::new())
             .with_builder(builder)
@@ -1308,12 +1279,12 @@ fn new_search_job(
         Grid {
             z: sz,
             pass_flags,
-            is_flying: truthy(&is_flying),
+            is_flying: is_flying.is_true(),
             start: (sx, sy),
             max_range,
             max_cost: max_path_cost,
-            diagonal_handling: DiagonalHandling::from_byond(&diagonal_handling),
-            simulated_only: truthy(&simulated_only),
+            diagonal_handling,
+            simulated_only: simulated_only.is_true(),
             avoid,
             nav_links_by_source,
             cache: HashMap::default(),
@@ -1322,8 +1293,8 @@ fn new_search_job(
         },
         (ex, ey),
         min_target_distance,
-        DiagonalHandling::from_byond(&diagonal_handling),
-        truthy(&skip_first),
+        diagonal_handling,
+        skip_first.is_true(),
         topology_generation,
         heuristic,
     )))

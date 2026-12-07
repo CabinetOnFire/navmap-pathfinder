@@ -39,7 +39,7 @@ pub(super) fn resolve_turf(
         (read_nav_pass(&turf)?, read_nav_cost_flags(&turf)?)
     };
     if nav_pass & BAKED_FLAG == 0 {
-        let _: () = turf.call("nav_bake", std::iter::empty::<ByondValue>())?;
+        turf.call::<()>("nav_bake", std::iter::empty::<&ByondValue>())?;
         nav_pass = read_nav_pass(&turf)?;
         cost_flags = read_nav_cost_flags(&turf)?;
     }
@@ -295,11 +295,8 @@ impl Grid {
                     continue;
                 };
                 tracy_span!("navmap.link_can_plan");
-                let allowed: ByondValue = call_global(
-                    "navmap_pathfinder_link_can_plan",
-                    [ByondValue::new_num(nav_link.id as f32), pass_info.clone()],
-                )?;
-                if truthy(&allowed) {
+                let link_id = ByondValue::new_num(nav_link.id as f32);
+                if call_global::<bool>("navmap_pathfinder_link_can_plan", [&link_id, pass_info])? {
                     out.push((
                         to,
                         self.costs.step_cost(nav_link.cost, destination.cost_flags),
