@@ -7,7 +7,7 @@ The search algorithm intentionally uses an incremental A* implementation. Each
 
 ## Requirements
 
-- Rust 1.89 or newer
+- Rust 1.95 or newer
 - 32-bit Rust targets for BYOND:
   - `i686-pc-windows-msvc`
   - `i686-unknown-linux-gnu`

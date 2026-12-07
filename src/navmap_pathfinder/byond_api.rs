@@ -8,7 +8,7 @@ macro_rules! return_status_error {
         let result = (|| -> Result<ByondValue, NavPathError> { $body })();
         match result {
             Ok(response) => Ok(response),
-            Err(error) => status_response("error", None, None, Some(&error.to_string())),
+            Err(error) => status_response(c"error", None, None, Some(&error.to_string())),
         }
     }};
 }
@@ -19,28 +19,28 @@ macro_rules! return_status_error {
 #[byond_fn]
 #[allow(dead_code)]
 fn navmap_pathfinder_ffi(
-    start: ByondValue,
-    end: ByondValue,
-    pass_info: ByondValue,
-    is_flying: ByondValue,
-    max_range: ByondValue,
-    min_target_distance: ByondValue,
-    simulated_only: ByondValue,
-    avoid_turf: ByondValue,
-    diagonal_handling: ByondValue,
-    skip_first: ByondValue,
-    allow_multiz: ByondValue,
-    max_path_cost: ByondValue,
-    allow_nav_links: ByondValue,
-    cost_modifiers: ByondValue,
+    start: &ByondValue,
+    end: &ByondValue,
+    pass_info: &ByondValue,
+    is_flying: &ByondValue,
+    max_range: &ByondValue,
+    min_target_distance: &ByondValue,
+    simulated_only: &ByondValue,
+    avoid_turf: Option<&ByondValue>,
+    diagonal_handling: &ByondValue,
+    skip_first: &ByondValue,
+    allow_multiz: &ByondValue,
+    max_path_cost: &ByondValue,
+    allow_nav_links: &ByondValue,
+    cost_modifiers: &ByondValue,
 ) -> Result<ByondValue, NavPathError> {
     return_status_error!({
         tracy_span!("navmap.pathfinder_blocking");
-        if truthy(&allow_multiz) {
+        if allow_multiz.is_true() {
             let Some(mut job) = new_multi_search_job(
                 start,
                 end,
-                &pass_info,
+                pass_info,
                 is_flying,
                 max_range,
                 min_target_distance,
@@ -54,41 +54,41 @@ fn navmap_pathfinder_ffi(
             )?
             else {
                 return status_response_with_actions(
-                    "no_path",
+                    c"no_path",
                     None,
-                    Some(empty_list()?),
+                    Some(ByondValue::new_list()?),
                     Some(ByondValue::new_list()?),
                     None,
                 );
             };
             loop {
-                match job.step(&pass_info)? {
+                match job.step(pass_info)? {
                     SearchProgress::InProgress => continue,
                     SearchProgress::NoPath => {
                         return status_response_with_actions(
-                            "no_path",
+                            c"no_path",
                             None,
-                            Some(empty_list()?),
+                            Some(ByondValue::new_list()?),
                             Some(ByondValue::new_list()?),
                             None,
                         );
                     }
                     SearchProgress::Stale => {
-                        return status_response("stale_topology", None, None, None);
+                        return status_response(c"stale_topology", None, None, None);
                     }
                     SearchProgress::StaleCosts => {
-                        return status_response("stale_costs", None, None, None);
+                        return status_response(c"stale_costs", None, None, None);
                     }
                     SearchProgress::StalePassFlags => {
-                        return status_response("stale_pass_flags", None, None, None);
+                        return status_response(c"stale_pass_flags", None, None, None);
                     }
                     SearchProgress::Found(nodes, actions) => {
-                        let (path, actions) = job.final_path(nodes, actions, &pass_info)?;
-                        if let Some(status) = job.final_stale_status(&pass_info)? {
+                        let (path, actions) = job.final_path(nodes, actions, pass_info)?;
+                        if let Some(status) = job.final_stale_status(pass_info)? {
                             return status_response(status, None, None, None);
                         }
                         return status_response_with_actions(
-                            "complete",
+                            c"complete",
                             None,
                             Some(path),
                             Some(actions),
@@ -101,7 +101,7 @@ fn navmap_pathfinder_ffi(
         let Some(mut job) = new_search_job(
             start,
             end,
-            &pass_info,
+            pass_info,
             is_flying,
             max_range,
             min_target_distance,
@@ -115,41 +115,41 @@ fn navmap_pathfinder_ffi(
         )?
         else {
             return status_response_with_actions(
-                "no_path",
+                c"no_path",
                 None,
-                Some(empty_list()?),
+                Some(ByondValue::new_list()?),
                 Some(ByondValue::new_list()?),
                 None,
             );
         };
         loop {
-            match job.step(&pass_info)? {
+            match job.step(pass_info)? {
                 SearchProgress::InProgress => continue,
                 SearchProgress::Stale => {
-                    return status_response("stale_topology", None, None, None);
+                    return status_response(c"stale_topology", None, None, None);
                 }
                 SearchProgress::StaleCosts => {
-                    return status_response("stale_costs", None, None, None);
+                    return status_response(c"stale_costs", None, None, None);
                 }
                 SearchProgress::StalePassFlags => {
-                    return status_response("stale_pass_flags", None, None, None);
+                    return status_response(c"stale_pass_flags", None, None, None);
                 }
                 SearchProgress::NoPath => {
                     return status_response_with_actions(
-                        "no_path",
+                        c"no_path",
                         None,
-                        Some(empty_list()?),
+                        Some(ByondValue::new_list()?),
                         Some(ByondValue::new_list()?),
                         None,
                     );
                 }
                 SearchProgress::Found(nodes, actions) => {
-                    let (path, actions) = job.final_path(nodes, actions, &pass_info)?;
-                    if let Some(status) = job.final_stale_status(&pass_info)? {
+                    let (path, actions) = job.final_path(nodes, actions, pass_info)?;
+                    if let Some(status) = job.final_stale_status(pass_info)? {
                         return status_response(status, None, None, None);
                     }
                     return status_response_with_actions(
-                        "complete",
+                        c"complete",
                         None,
                         Some(path),
                         Some(actions),
@@ -166,29 +166,29 @@ fn navmap_pathfinder_ffi(
 #[byond_fn]
 #[allow(dead_code)]
 fn navmap_pathfinder_start_ffi(
-    start: ByondValue,
-    end: ByondValue,
-    pass_info: ByondValue,
-    is_flying: ByondValue,
-    max_range: ByondValue,
-    min_target_distance: ByondValue,
-    simulated_only: ByondValue,
-    avoid_turf: ByondValue,
-    diagonal_handling: ByondValue,
-    skip_first: ByondValue,
-    allow_multiz: ByondValue,
-    max_path_cost: ByondValue,
-    allow_nav_links: ByondValue,
-    cost_modifiers: ByondValue,
+    start: &ByondValue,
+    end: &ByondValue,
+    pass_info: &ByondValue,
+    is_flying: &ByondValue,
+    max_range: &ByondValue,
+    min_target_distance: &ByondValue,
+    simulated_only: &ByondValue,
+    avoid_turf: Option<&ByondValue>,
+    diagonal_handling: &ByondValue,
+    skip_first: &ByondValue,
+    allow_multiz: &ByondValue,
+    max_path_cost: &ByondValue,
+    allow_nav_links: &ByondValue,
+    cost_modifiers: &ByondValue,
 ) -> Result<ByondValue, NavPathError> {
     return_status_error!({
         tracy_span!("navmap.pathfinder_start");
         let job_id = NEXT_JOB_ID.fetch_add(1, AtomicOrdering::Relaxed);
-        if truthy(&allow_multiz) {
+        if allow_multiz.is_true() {
             let Some(job) = new_multi_search_job(
                 start,
                 end,
-                &pass_info,
+                pass_info,
                 is_flying,
                 max_range,
                 min_target_distance,
@@ -201,9 +201,9 @@ fn navmap_pathfinder_start_ffi(
                 cost_modifiers,
             )?
             else {
-                return status_response("no_path", None, Some(empty_list()?), None);
+                return status_response(c"no_path", None, Some(ByondValue::new_list()?), None);
             };
-            match run_multi_job(job, job_id, &pass_info) {
+            match run_multi_job(job, job_id, pass_info) {
                 Ok((Some(job), response)) => {
                     let mut jobs = MULTI_SEARCH_JOBS.lock().unwrap_or_else(|p| p.into_inner());
                     prune_expired_multi_jobs(&mut jobs);
@@ -212,14 +212,14 @@ fn navmap_pathfinder_start_ffi(
                 }
                 Ok((None, response)) => return Ok(response),
                 Err(error) => {
-                    return status_response("error", Some(job_id), None, Some(&error.to_string()));
+                    return status_response(c"error", Some(job_id), None, Some(&error.to_string()));
                 }
             }
         }
         let Some(job) = new_search_job(
             start,
             end,
-            &pass_info,
+            pass_info,
             is_flying,
             max_range,
             min_target_distance,
@@ -232,9 +232,9 @@ fn navmap_pathfinder_start_ffi(
             cost_modifiers,
         )?
         else {
-            return status_response("no_path", None, Some(empty_list()?), None);
+            return status_response(c"no_path", None, Some(ByondValue::new_list()?), None);
         };
-        match run_job(job, job_id, &pass_info) {
+        match run_job(job, job_id, pass_info) {
             Ok((Some(job), response)) => {
                 let mut jobs = SEARCH_JOBS
                     .lock()
@@ -244,7 +244,7 @@ fn navmap_pathfinder_start_ffi(
                 Ok(response)
             }
             Ok((None, response)) => Ok(response),
-            Err(error) => status_response("error", Some(job_id), None, Some(&error.to_string())),
+            Err(error) => status_response(c"error", Some(job_id), None, Some(&error.to_string())),
         }
     })
 }
@@ -253,14 +253,14 @@ fn navmap_pathfinder_start_ffi(
 #[byond_fn]
 #[allow(dead_code)]
 fn navmap_pathfinder_resume_ffi(
-    job_id: ByondValue,
-    pass_info: ByondValue,
+    job_id: &ByondValue,
+    pass_info: &ByondValue,
 ) -> Result<ByondValue, NavPathError> {
     return_status_error!({
         tracy_span!("navmap.pathfinder_resume");
-        let Some(job_id) = parse_job_id(&job_id) else {
+        let Some(job_id) = parse_job_id(job_id) else {
             return status_response(
-                "error",
+                c"error",
                 None,
                 None,
                 Some("invalid navmap pathfinder job ID"),
@@ -274,7 +274,7 @@ fn navmap_pathfinder_resume_ffi(
             jobs.remove(&job_id)
         };
         if let Some(job) = job {
-            return match run_job(job, job_id, &pass_info) {
+            return match run_job(job, job_id, pass_info) {
                 Ok((Some(job), response)) => {
                     SEARCH_JOBS
                         .lock()
@@ -284,7 +284,7 @@ fn navmap_pathfinder_resume_ffi(
                 }
                 Ok((None, response)) => Ok(response),
                 Err(error) => {
-                    status_response("error", Some(job_id), None, Some(&error.to_string()))
+                    status_response(c"error", Some(job_id), None, Some(&error.to_string()))
                 }
             };
         }
@@ -295,13 +295,13 @@ fn navmap_pathfinder_resume_ffi(
         };
         let Some(job) = multi_job else {
             return status_response(
-                "error",
+                c"error",
                 Some(job_id),
                 None,
                 Some("unknown or expired navmap pathfinder job"),
             );
         };
-        match run_multi_job(job, job_id, &pass_info) {
+        match run_multi_job(job, job_id, pass_info) {
             Ok((Some(job), response)) => {
                 MULTI_SEARCH_JOBS
                     .lock()
@@ -310,7 +310,7 @@ fn navmap_pathfinder_resume_ffi(
                 Ok(response)
             }
             Ok((None, response)) => Ok(response),
-            Err(error) => status_response("error", Some(job_id), None, Some(&error.to_string())),
+            Err(error) => status_response(c"error", Some(job_id), None, Some(&error.to_string())),
         }
     })
 }
@@ -318,10 +318,10 @@ fn navmap_pathfinder_resume_ffi(
 /// Cancels an active native pathfinding job.
 #[byond_fn]
 #[allow(dead_code)]
-fn navmap_pathfinder_cancel_ffi(job_id: ByondValue) -> Result<ByondValue, NavPathError> {
-    let Some(job_id) = parse_job_id(&job_id) else {
+fn navmap_pathfinder_cancel_ffi(job_id: &ByondValue) -> Result<ByondValue, NavPathError> {
+    let Some(job_id) = parse_job_id(job_id) else {
         return status_response(
-            "error",
+            c"error",
             None,
             None,
             Some("invalid navmap pathfinder job ID"),
@@ -343,7 +343,7 @@ fn navmap_pathfinder_cancel_ffi(job_id: ByondValue) -> Result<ByondValue, NavPat
     };
     let removed = removed || removed_multi;
     status_response(
-        if removed { "cancelled" } else { "error" },
+        if removed { c"cancelled" } else { c"error" },
         Some(job_id),
         None,
         (!removed).then_some("unknown or expired navmap pathfinder job"),
@@ -354,25 +354,24 @@ fn navmap_pathfinder_cancel_ffi(job_id: ByondValue) -> Result<ByondValue, NavPat
 #[byond_fn]
 #[allow(dead_code)]
 fn navmap_update_ffi(
-    x: ByondValue,
-    y: ByondValue,
-    z: ByondValue,
-    nav_pass: ByondValue,
-    nav_cost_flags: ByondValue,
-) -> Result<ByondValue, NavPathError> {
+    x: &ByondValue,
+    y: &ByondValue,
+    z: &ByondValue,
+    nav_pass: &ByondValue,
+    nav_cost_flags: &ByondValue,
+) -> Result<(), NavPathError> {
     // Replacing cached values immediately prevents stale edges and terrain costs.
     cache_nav_data(
-        coords_from_values(&x, &y, &z)?,
+        coords_from_values(x, y, z)?,
         nav_pass.get_number()? as i32,
         nav_cost_flags.get_number().unwrap_or(0.0).max(0.0) as u32,
-    )?;
-    Ok(ByondValue::NULL)
+    )
 }
 
 /// Updates cached packed values for a batch of turfs.
 #[byond_fn]
 #[allow(dead_code)]
-fn navmap_bulk_update_ffi(flat_list: ByondValue) -> Result<ByondValue, NavPathError> {
+fn navmap_bulk_update_ffi(flat_list: &ByondValue) -> Result<(), NavPathError> {
     let values = flat_list.read_list()?;
     if !values.len().is_multiple_of(5) {
         return Err(NavPathError::InvalidBulkUpdateLength);
@@ -385,22 +384,22 @@ fn navmap_bulk_update_ffi(flat_list: ByondValue) -> Result<ByondValue, NavPathEr
             entry[4].get_number().unwrap_or(0.0).max(0.0) as u32,
         )?;
     }
-    Ok(ByondValue::NULL)
+    Ok(())
 }
 
 /// Replaces the native multi-z topology snapshot.
 #[byond_fn]
 #[allow(dead_code)]
 fn navmap_topology_update_ffi(
-    generation: ByondValue,
-    flat_list: ByondValue,
+    generation: &ByondValue,
+    flat_list: &ByondValue,
 ) -> Result<ByondValue, NavPathError> {
     return_status_error!({
         let values = flat_list.read_list()?;
         if !values.len().is_multiple_of(3) {
             return Err(NavPathError::InvalidTopologyUpdateLength);
         }
-        let generation = nonnegative_generation(&generation)?;
+        let generation = nonnegative_generation(generation)?;
         let mut topology = Topology {
             generation,
             ..Topology::default()
@@ -425,27 +424,12 @@ fn navmap_topology_update_ffi(
 fn navmap_pathfinder_state_ffi() -> Result<ByondValue, NavPathError> {
     let topology = TOPOLOGY.lock().unwrap_or_else(|p| p.into_inner()).clone();
     let nav_links = NAV_LINKS.lock().unwrap_or_else(|p| p.into_inner()).len();
-    let mut result = ByondValue::new_list()?;
-    result.write_list_index(
-        ByondValue::new_string("generation"),
-        ByondValue::new_num(topology.generation as f32),
-    )?;
-    result.write_list_index(
-        ByondValue::new_string("links_generation"),
-        ByondValue::new_num(topology.links_generation as f32),
-    )?;
-    result.write_list_index(
-        ByondValue::new_string("z_count"),
-        ByondValue::new_num(topology.z_to_layer.len() as f32),
-    )?;
-    result.write_list_index(
-        ByondValue::new_string("layer_count"),
-        ByondValue::new_num(topology.layer_to_z.len() as f32),
-    )?;
-    result.write_list_index(
-        ByondValue::new_string("nav_link_count"),
-        ByondValue::new_num(nav_links as f32),
-    )?;
+    let result = ByondValue::new_list()?;
+    result.write_list_index(c"generation", topology.generation as f32)?;
+    result.write_list_index(c"links_generation", topology.links_generation as f32)?;
+    result.write_list_index(c"z_count", topology.z_to_layer.len() as f32)?;
+    result.write_list_index(c"layer_count", topology.layer_to_z.len() as f32)?;
+    result.write_list_index(c"nav_link_count", nav_links as f32)?;
     Ok(result)
 }
 
@@ -453,15 +437,15 @@ fn navmap_pathfinder_state_ffi() -> Result<ByondValue, NavPathError> {
 #[byond_fn]
 #[allow(dead_code)]
 fn navmap_links_update_ffi(
-    generation: ByondValue,
-    flat_list: ByondValue,
+    generation: &ByondValue,
+    flat_list: &ByondValue,
 ) -> Result<ByondValue, NavPathError> {
     return_status_error!({
         let values = flat_list.read_list()?;
         if !values.len().is_multiple_of(8) {
             return Err(NavPathError::InvalidNavLinks);
         }
-        let generation = nonnegative_integer(&generation)?;
+        let generation = nonnegative_integer(generation)?;
         let mut nav_links = HashMap::default();
         let mut nav_links_by_source: HashMap<TurfCoords, Vec<NavLink>> = HashMap::default();
         for entry in values.as_chunks::<8>().0 {

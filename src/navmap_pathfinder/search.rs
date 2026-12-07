@@ -524,17 +524,17 @@ impl SearchJob {
     pub(super) fn final_stale_status(
         &mut self,
         pass_info: &ByondValue,
-    ) -> Result<Option<&'static str>, NavPathError> {
+    ) -> Result<Option<&'static CStr>, NavPathError> {
         if self.topology_generation.is_some_and(|generation| {
             topology_generation() != generation || nav_link_generation() != generation
         }) {
-            return Ok(Some("stale_topology"));
+            return Ok(Some(c"stale_topology"));
         }
         if pass_flags_from_byond(pass_info)? != self.grid.pass_flags {
-            return Ok(Some("stale_pass_flags"));
+            return Ok(Some(c"stale_pass_flags"));
         }
         if self.cost_changes_stale() {
-            return Ok(Some("stale_costs"));
+            return Ok(Some(c"stale_costs"));
         }
         Ok(None)
     }
@@ -672,6 +672,8 @@ impl SearchJob {
             }
             turfs.push(turf);
         }
-        Ok((turfs.to_byond()?, actions_to_byond(actions)?))
+        let path = ByondValue::new_list()?;
+        path.write_list(turfs)?;
+        Ok((path, actions_to_byond(actions)?))
     }
 }
